@@ -3,8 +3,14 @@ import numpy as np
 from . import gaiamock as gm
 from . import dr4_scan_angle, dr4_runner_up, dr4_rules
 
+# Search-catalog (v1) fit: up to 3 outlying epochs clipped at 4 sigma. The
+# "clip" mode refits on the kept epochs (see fit_orbital_solution_nonlinear);
+# every later stage (chi2, uncertainties, scan-angle screen, runner-up) uses
+# only those kept epochs. reject_outlier=True would instead be the drop-one
+# objective, which ignores clip_sigma/max_clipped.
 OPTIONS = dict(verbose=False, show_residuals=False, binned=True, ruwe_min=0.,
-               skip_acceleration=True, reject_outlier=False,
+               skip_acceleration=True, reject_outlier='clip',
+               clip_sigma=4.0, max_clipped=3,
                optimizer='periodogram_multistart_v2')
 CHI2NU5 = 1.30
 
@@ -52,9 +58,17 @@ def run_dr4_pipeline(arrays, epoch_error_scale, *, source_id=None, c_funcs=None)
     try:
         lib = c_funcs if c_funcs is not None else gm.read_in_C_functions()
         kw=dict(t_ast_yr=t,psi=psi,plx_factor=pf,ast_obs=y,ast_err=error,c_funcs=lib)
-        res=np.asarray(gm.fit_full_astrometric_cascade(**kw,**OPTIONS))
+        res,keep=gm.fit_full_astrometric_cascade(**kw,**OPTIONS,return_mask=True)
+        res,keep=np.asarray(res),np.asarray(keep,dtype=bool)
         if res.shape != (23,) or not np.all(np.isfinite(res[[0,2,4,6,8,10,12,14]])) or res[10]<=0:
             raise ValueError('Unexpected orbital fitter return')
+        if keep.shape != t.shape:
+            raise ValueError('Unexpected clipping mask')
+        # Downstream stages see only the epochs kept by the clipping fit.
+        out.update(n_clipped=int(np.count_nonzero(~keep)), clipped_epochs=np.flatnonzero(~keep))
+        t,psi,pf,y,error=(x[keep] for x in (t,psi,pf,y,error))
+        n=len(t)
+        kw=dict(t_ast_yr=t,psi=psi,plx_factor=pf,ast_obs=y,ast_err=error,c_funcs=lib)
         chi,mu=gm.get_astrometric_chi2(**kw,P=res[10],phi_p=res[12],ecc=res[14],reject_outlier=False)
         theta=np.array([mu[0],mu[2],mu[4],mu[1],mu[3],res[10],res[14],res[12],mu[7],mu[5],mu[8],mu[6]])
         valid=bool(np.all(np.isfinite(res[[1,3,5,7,9,11,13,15,18]])) and np.all(res[[1,3,5,7,9,11,13,15,18]]>0))
