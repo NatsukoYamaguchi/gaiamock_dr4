@@ -14,13 +14,39 @@ OPTIONS = dict(verbose=False, show_residuals=False, binned=True, ruwe_min=0.,
                optimizer='periodogram_multistart_v2')
 CHI2NU5 = 1.30
 
+# Period-search floor. Catalog v1 searches from 10 d, or from 1 d for sources
+# within 300 pc. The short-period extension is off by default
+# (SHORT_PERIOD_SEARCH=False), so every source is searched from P_MIN.
+# When enabled, "within 300 pc" is decided from the parallax of the
+# five-parameter (triage) fit, the analogue of the catalog parallax, unless
+# the caller supplies search_parallax_mas. The floor applies to the orbit
+# fit, the runner-up search and the search-boundary veto alike.
+P_MIN = 10.0
+SHORT_PERIOD_SEARCH = False
+SHORT_PERIOD_P_MIN = 1.0
+SHORT_PERIOD_MAX_DIST_PC = 300.0
 
-def run_dr4_pipeline(arrays, epoch_error_scale, *, source_id=None, c_funcs=None):
+
+def period_search_floor(parallax_mas, short_period_search=None):
+    """Lower edge of the period search (days) for a source with this parallax."""
+    enabled = SHORT_PERIOD_SEARCH if short_period_search is None else bool(short_period_search)
+    if enabled and parallax_mas is not None and np.isfinite(parallax_mas) \
+            and parallax_mas > 1000.0/SHORT_PERIOD_MAX_DIST_PC:
+        return SHORT_PERIOD_P_MIN
+    return P_MIN
+
+
+def run_dr4_pipeline(arrays, epoch_error_scale, *, source_id=None, c_funcs=None,
+                     short_period_search=None, search_parallax_mas=None):
     """Run on (t_years, psi, parallax_factor, y_mas, formal_error_mas).
 
     Scale formal errors exactly once. Invalid input raises ValueError; numerical
     orbit-fit failures return status='fit_failed'. Skipped stages have orbit=None.
     Times must be sorted. First-pass selection is reported separately; rules A/B are reported separately; no BH selection is applied.
+    short_period_search: None uses SHORT_PERIOD_SEARCH (default False); True
+    searches from SHORT_PERIOD_P_MIN for sources within SHORT_PERIOD_MAX_DIST_PC.
+    search_parallax_mas: parallax used for that distance test; default is the
+    five-parameter (triage) fit parallax.
     """
     if len(arrays) != 5:
         raise ValueError('Expected five epoch arrays')
@@ -42,6 +68,7 @@ def run_dr4_pipeline(arrays, epoch_error_scale, *, source_id=None, c_funcs=None)
                rule_A=False, rule_B=False, selection_status='not_first_pass',
                runner_up=None, gap=None, runner_up_period=None, period_class=None,
                first_pass=False, first_pass_checks=None, scan_angle=dr4_scan_angle.defaults(),
+               period_search_min_days=None, search_parallax_mas=None,
                status='no_accepted_epochs' if not n else 'insufficient_coverage')
     out['scan_angle']['scan_angle_status'] = 'not_first_pass'
     if not covered:
@@ -55,10 +82,14 @@ def run_dr4_pipeline(arrays, epoch_error_scale, *, source_id=None, c_funcs=None)
                triage_pass=bool(chi/(n-5)>CHI2NU5), status='triage_rejected')
     if not out['triage_pass']:
         return out
+    # mu = (ra offset, pmra, dec offset, pmdec, parallax) in mas (per yr).
+    plx = float(mu[4]) if search_parallax_mas is None else float(search_parallax_mas)
+    p_min = period_search_floor(plx, short_period_search)
+    out.update(period_search_min_days=p_min, search_parallax_mas=plx)
     try:
         lib = c_funcs if c_funcs is not None else gm.read_in_C_functions()
         kw=dict(t_ast_yr=t,psi=psi,plx_factor=pf,ast_obs=y,ast_err=error,c_funcs=lib)
-        res,keep=gm.fit_full_astrometric_cascade(**kw,**OPTIONS,return_mask=True)
+        res,keep=gm.fit_full_astrometric_cascade(**kw,**OPTIONS,P_min=p_min,return_mask=True)
         res,keep=np.asarray(res),np.asarray(keep,dtype=bool)
         if res.shape != (23,) or not np.all(np.isfinite(res[[0,2,4,6,8,10,12,14]])) or res[10]<=0:
             raise ValueError('Unexpected orbital fitter return')
@@ -78,7 +109,7 @@ def run_dr4_pipeline(arrays, epoch_error_scale, *, source_id=None, c_funcs=None)
                    orbit=dict(res=res,parameters=theta,period_days=float(res[10]),
                               a0_mas=a0, sigma_a0_mas=float(res[18]),
                               parallax_fitted_mas=float(res[0]), sigma_parallax_mas=float(res[1]),
-                              search_boundary=bool(res[10]<=10.001 or res[10]>=9999 or res[14]>=.9899),
+                              search_boundary=bool(res[10]<=p_min*1.0001 or res[10]>=9999 or res[14]>=.9899),
                               chi2_orbit=float(chi),
                               reduced_chi2_orbit=float(chi/(n-12)),uncertainty_valid=valid))
     except Exception as exc:
@@ -91,7 +122,7 @@ def run_dr4_pipeline(arrays, epoch_error_scale, *, source_id=None, c_funcs=None)
                 t, psi, pf, y, error, out['orbit']['parameters'], gm, lib,
                 expected_chi2=out['orbit']['chi2_orbit'])
             try:
-                ru = dr4_runner_up.runner_up(t, psi, pf, y, error, c_funcs=lib)
+                ru = dr4_runner_up.runner_up(t, psi, pf, y, error, c_funcs=lib, P_min=p_min)
                 gap, alternative = dr4_runner_up.gap_of(res[10], chi, ru[0], ru[3], ru[4], ru[7])
                 out.update(runner_up=ru, gap=float(gap), runner_up_period=float(alternative),
                            period_class=int(dr4_rules.period_class(res[10], gap, alternative, res[11])))
@@ -127,7 +158,10 @@ def first_pass_checks(orbit):
     )
 
 
-def fit_dr4_mock(source, *, source_id=None, c_funcs=None):
+def fit_dr4_mock(source, *, source_id=None, c_funcs=None, short_period_search=None,
+                 search_parallax_mas=None):
     """Run a DR4MockSource using formal errors and its recorded scale."""
     return run_dr4_pipeline(source.to_fitter_arrays(), source.metadata['epoch_error_scale'],
-                            source_id=source_id,c_funcs=c_funcs)
+                            source_id=source_id,c_funcs=c_funcs,
+                            short_period_search=short_period_search,
+                            search_parallax_mas=search_parallax_mas)

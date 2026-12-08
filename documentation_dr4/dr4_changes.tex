@@ -528,6 +528,24 @@ distinct alternative: separation at least $3\sigma_P$, and for $P>1000$ days,
 an alternative shorter than $P/2$. Long-period posterior sampling and BH
 selection are still pending. These rules are not a completeness calibration.
 
+\subsection{2026-12-07: Catalog-v1 outlier clipping and optional short-period search}
+The orbit fit now follows the search catalog (v1): up to three outlying epochs
+are clipped at $4\sigma$ (\texttt{reject\_outlier='clip'}, \texttt{clip\_sigma=4},
+\texttt{max\_clipped=3}). If more than three epochs would be clipped, the
+unclipped fit is kept. The orbital $\chi^2$, uncertainties, scan-angle screen
+and runner-up search use only the kept epochs; \texttt{n\_clipped} and
+\texttt{clipped\_epochs} are reported.
+
+Catalog v1 searches periods from 10 days, or from 1 day for sources within
+300\,pc. The extension is an optional switch, off by default
+(\texttt{SHORT\_PERIOD\_SEARCH=False}, or \texttt{short\_period\_search} in
+\texttt{run\_dr4\_pipeline}/\texttt{fit\_dr4\_mock}). When enabled, a source
+whose parallax exceeds $1000/300$\,mas is searched from 1 day. The parallax is
+that of the five-parameter triage fit unless \texttt{search\_parallax\_mas} is
+given. The same floor is used by the orbit fit, the runner-up search and the
+search-boundary veto ($P\le1.0001\,P_{\min}$). Outputs record
+\texttt{period\_search\_min\_days} and \texttt{search\_parallax\_mas}.
+
 \section{Subsequent stages, not yet implemented}
 \begin{enumerate}
 \item Refine the implemented independent-retention approximation using

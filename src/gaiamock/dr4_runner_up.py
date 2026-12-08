@@ -4,7 +4,8 @@ import numpy as np
 from . import gaiamock as gm
 
 
-def runner_up(t, psi, pf, y, error, *, c_funcs=None):
+def runner_up(t, psi, pf, y, error, *, c_funcs=None, P_min=10.):
+    """Best and runner-up periodogram solutions searched over [P_min, 1e4] d."""
     arrays=[np.ascontiguousarray(v,dtype=np.float64) for v in (t,psi,pf,y,error)]
     if any(v.ndim!=1 or not np.all(np.isfinite(v)) for v in arrays):
         raise ValueError('Expected finite one-dimensional epoch arrays')
@@ -16,7 +17,7 @@ def runner_up(t, psi, pf, y, error, *, c_funcs=None):
     fn.argtypes=[pointer]*8+[ctypes.c_int,ctypes.c_int]
     fn.restype=None
     out=np.full(8,np.nan)
-    fn(*arrays,np.array([10.,0.,0.]),np.array([1e4,2*np.pi,.99]),out,len(arrays[0]),0)
+    fn(*arrays,np.array([float(P_min),0.,0.]),np.array([1e4,2*np.pi,.99]),out,len(arrays[0]),0)
     if not np.all(np.isfinite(out[:4])) or out[0]<=0:
         raise ValueError('Runner-up search returned invalid best solution')
     absent=np.all(np.isnan(out[4:7])) and np.isposinf(out[7])
